@@ -33,3 +33,32 @@ test('five viewport screenshots, all tabs, chapters and no horizontal overflow',
  for(const [width,height] of [[320,568],[360,800],[390,844],[430,932],[1440,900]]){await page.setViewportSize({width,height});for(const tab of ['Today','Trail','Crew','Me']){await page.getByRole('button',{name:tab,exact:true}).click();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);await page.screenshot({path:`output/screenshots/${info.project.name}-${width}-${tab}.png`,fullPage:true});}}
  await page.getByRole('button',{name:'Trail',exact:true}).click();for(const name of ['Firefly Valley','Glasswater Coast','Whispering Pines','Cloudline Ridge','Ember Dunes','Aurora Isles']){await page.getByRole('button',{name:`View ${name}`,exact:true}).click();await expect(page.getByRole('heading',{name,exact:true})).toBeVisible()}
 });
+
+test('crew notes, today reminders, acknowledgements and direct connect from demo',async({browser})=>{
+ const a=await browser.newContext({viewport:{width:390,height:844}}),b=await browser.newContext({viewport:{width:390,height:844}});
+ const pa=await a.newPage(),pb=await b.newPage();
+ await pa.goto('/');await expect(pa.getByText('A GENTLE REMINDER FROM YOUR CREW')).toBeVisible();
+ await pa.getByRole('button',{name:'Got it'}).first().click();
+ await pa.getByRole('button',{name:'Leave a note',exact:true}).click();
+ await pa.getByRole('dialog').getByPlaceholder(/saving a little time/i).fill('Three quiet minutes tonight, everyone.');
+ await pa.getByRole('button',{name:'Post to the crew'}).click();
+ await expect(pa.getByText('Your note is on the crew board.')).toBeVisible();
+ await pa.getByRole('button',{name:'Crew',exact:true}).click();
+ await expect(pa.getByText('Three quiet minutes tonight, everyone.')).toBeVisible();
+ await pa.getByRole('button',{name:'Invite a trail friend'}).click();
+ const invite=await pa.getByLabel('Invite link').inputValue();await pa.getByRole('button',{name:'Close dialog'}).click();
+ await pb.goto(invite);await pb.getByLabel('Trail nickname').fill('Briar');await pb.getByRole('button',{name:'Continue',exact:true}).click();
+ await pb.getByRole('button',{name:'Join the crew',exact:true}).click();
+ await expect(pa.getByText('Briar',{exact:true})).toBeVisible({timeout:5000});
+ await pb.getByRole('button',{name:'Leave a note',exact:true}).click();
+ await pb.getByRole('button',{name:'Gentle reminder'}).click();
+ await pb.getByRole('dialog').getByPlaceholder(/three quiet minutes after dinner/i).fill('Remember our little lantern tonight.');
+ await pb.getByRole('button',{name:'Post to the crew'}).click();
+ await expect(pa.getByText('Remember our little lantern tonight.')).toBeVisible({timeout:5000});
+ await pa.getByRole('button',{name:'Today',exact:true}).click();
+ await expect(pa.getByText('Remember our little lantern tonight.')).toBeVisible();
+ await pa.getByRole('button',{name:'Got it'}).first().click();
+ await pa.getByRole('button',{name:'Crew',exact:true}).click();
+ await expect(pa.getByText('1 friend got it')).toBeVisible({timeout:5000});
+ await a.close();await b.close();
+});

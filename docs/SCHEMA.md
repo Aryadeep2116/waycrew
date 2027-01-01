@@ -1,6 +1,6 @@
 # Persistence map
 
-The authoritative SQL definition is `migrations/001_initial.sql`. This diagram summarizes relationships; JSON `value`/`payload` columns hold typed preferences, catalog entries and event detail.
+The authoritative SQL definitions are `migrations/001_initial.sql` and `migrations/002_crew_notes.sql`, applied in version order. This diagram summarizes relationships; JSON `value`/`payload` columns hold typed preferences, catalog entries and event detail.
 
 ```mermaid
 erDiagram
@@ -28,6 +28,10 @@ erDiagram
   guests ||--o{ reactions : sends
   crews ||--o{ challenge_progress : earns
   crews ||--o{ collectibles : archives
+  crews ||--o{ crew_notes : shares
+  guests ||--o{ crew_notes : writes
+  crew_notes ||--o{ crew_note_receipts : acknowledges
+  guests ||--o{ crew_note_receipts : acknowledges
 ```
 
 ## Integrity boundaries
@@ -38,9 +42,10 @@ erDiagram
 - `daily_credits` has a composite primary key `(guest_id, crew_id, day_key)` and a unique completion reference.
 - A guided workout can have only one completion. Completion IDs are retry/idempotency keys.
 - `fork_choices` is unique per crew, season and chapter, so competing valid submissions cannot overwrite the winning route.
+- `crew_notes` stores short crew messages and day-bound reminders in the crew’s fixed time zone; `crew_note_receipts` is unique per note and guest, so “Got it” is counted once per member.
 - A chapter collectible is unique per crew, season and chapter. Challenge completion is unique per crew, challenge and season.
 - Foreign keys are enabled; user-dependent sessions/preferences/membership cascade on guest deletion. Historical event relations otherwise constrain deletion.
 - Indexes cover membership-by-crew, workout-by-guest/status, and chronological completion/activity reads.
 - SQLite WAL, foreign keys and busy timeout are enabled by `server/db.ts`. Game mutations use transactions. A persistent deployment runs one service instance.
 
-`schema_version` records application migration version. `content_cache` is reserved for validated versioned runtime content; consult implementation and tests before assuming every runtime cache entry is persisted. Re-running initialization refreshes stable catalog IDs without clearing guest history.
+`schema_version` records each applied migration version (currently 1 and 2). `content_cache` is reserved for validated versioned runtime content; consult implementation and tests before assuming every runtime cache entry is persisted. Re-running initialization refreshes stable catalog IDs without clearing guest history.

@@ -18,7 +18,9 @@ docker volume create waycrew-data
 docker run --name waycrew --restart unless-stopped -p 3000:3000 -e NODE_ENV=production -e COOKIE_SECURE=true -e DATABASE_PATH=/app/data/waycrew.sqlite -v waycrew-data:/app/data waycrew
 ```
 
-Place a managed HTTPS proxy in front of port 3000 and preserve the original `Host` header so same-origin checks compare the browser origin correctly. Set `COOKIE_SECURE=true` for HTTPS; keep all secrets in the host's secret store. The sample container command expects that HTTPS proxy and will not establish a secure-cookie session over plain HTTP. Never expose the SQLite file or attach a database snapshot to the repository. Back up the mounted database with SQLite's backup mechanism before upgrades. Stop writes or use a consistent snapshot; do not copy only a live main database while ignoring WAL state.
+The image builds both `dist/` and `dist-server/`, then copies only production dependencies and those build artifacts into the runtime stage. Migrations run automatically on startup; `npm run db:init` is optional.
+
+Place a managed HTTPS proxy in front of port 3000 and preserve the original `Host` or `X-Forwarded-Host` header so same-origin checks compare the browser origin correctly. Same-origin `Sec-Fetch-Site` requests are also accepted when a proxy rewrites `Host`. `Content-Security-Policy: frame-ancestors` permits only this origin and Arena/e2b preview hosts to embed the app. Set `COOKIE_SECURE=true` for HTTPS; keep all secrets in the host's secret store. The sample container command expects that HTTPS proxy and will not establish a secure-cookie session over plain HTTP. Never expose the SQLite file or attach a database snapshot to the repository. Back up the mounted database with SQLite's backup mechanism before upgrades. Stop writes or use a consistent snapshot; do not copy only a live main database while ignoring WAL state.
 
 ## Non-container deployment
 

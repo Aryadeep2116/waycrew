@@ -7,7 +7,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ROOT.parent / "Aryadeep Biswas" / "02_Source_Code.zip"
-EXCLUDED_DIRS = {"node_modules", ".git", "dist", "data", "tmp", "output", "test-results", "playwright-report", "coverage", ".cache", ".vite", "__pycache__", "staging"}
+EXCLUDED_DIRS = {"node_modules", ".git", "dist", "dist-server", "data", "tmp", "output", "test-results", "playwright-report", "coverage", ".cache", ".vite", "__pycache__", "staging"}
 EXCLUDED_SUFFIXES = {".sqlite", ".db", ".zip", ".mp4", ".webm", ".log", ".pyc", ".pem", ".key", ".p12", ".pfx"}
 
 def allowed(path):
