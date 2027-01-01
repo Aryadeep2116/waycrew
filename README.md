@@ -13,19 +13,23 @@ npm run build
 npm start
 ```
 
-Open http://localhost:3000. No AI key, account, email or installation is needed to use the app. The server must stay running for cross-browser crew play. SQLite persists on disk; restarting the server preserves guests and expeditions. Clearing the browser's cookies loses access to its anonymous guest identity.
+Open http://localhost:3000. `npm run build` compiles both the browser bundle (`dist/`) and the Node server (`dist-server/`), so `npm start` needs only production dependencies and works from any working directory. No AI key, account, email or installation is needed to use the app. The server must stay running for cross-browser crew play. SQLite persists on disk; restarting the server preserves guests and expeditions. Clearing the browser's cookies loses access to its anonymous guest identity.
 
-For local development, use `npm run dev`. See `.env.example` and `docs/DEPLOYMENT.md` for configuration. Do not commit `.env`, databases, cookies or invite links.
+For local development, use `npm run dev` (Vite on port 5173 with `/api` proxied to the API on port 3000). See `.env.example` and `docs/DEPLOYMENT.md` for configuration. Do not commit `.env`, databases, cookies or invite links.
 
 ## First reviewer journey
 
 1. Open the app. The labeled Night Owls sample crew begins at four lights; your next light reveals Moss Bridge.
 2. Start the three-minute mission, or use the honest **I already moved** self-report path.
 3. Confirm the activity, inspect the saved route change, and reload to verify persistence.
-4. Use **Start my own trail**, create a real crew and copy its invite. Join from a separate browser/private context to verify shared state.
+4. Use **Start my own trail** (or **Connect with friends** / **Join a real crew with a code**), create a real crew and copy its invite. Join from a separate browser/private context to verify shared state.
 5. Inspect Trail, Crew and Me. Demo scenarios and reset affect only the current visitor's isolated sample data.
 
 The sample aliases are fictional fixtures, not live people. Real guests use the shared server and anonymous session cookies.
+
+## Crew notes and reminders
+
+Members can leave short messages (up to 160 characters) or gentle day-bound reminders on the Crew board. Today's reminders appear on the Today screen in the crew's fixed time zone; members can acknowledge them with **Got it**, and the author or crew owner can remove a note. Notes stay inside the crew, are never pushed as notifications, and carry no score or streak effect. Connecting with a crew works from Today, Crew, or a `?join=` invite link — even from the demo, where joining creates your own guest trail first.
 
 ## Verify
 

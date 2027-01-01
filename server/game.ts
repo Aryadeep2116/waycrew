@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import {randomUUID,randomBytes,createHash} from 'node:crypto';
 import {chapters,plans,evaluateChallenges,type ChallengeEvent} from '../src/content.js';
-import {defaultPreferences,type CompletionInput,type CrewRow,type GuestRow,type Preferences,type WorkoutRow} from './types.js';
+import {defaultPreferences,type CompletionInput,type CrewNoteInput,type CrewRow,type GuestRow,type Preferences,type WorkoutRow} from './types.js';
 
 export class AppError extends Error{constructor(public status:number,message:string){super(message);}}
 export const id=()=>randomUUID();
@@ -74,7 +74,8 @@ export class Game{
   const signals=this.db.prepare("SELECT id,guest_id guestId,'signal' type,created_at createdAt FROM signals WHERE crew_id=? AND created_at>=?").all(crewId,since) as ChallengeEvent[];
   events.push(...signals);
   const reactions=this.db.prepare('SELECT r.id,r.guest_id guestId,r.cheer,r.created_at createdAt,a.created_at eventAt FROM reactions r JOIN activity_events a ON a.id=r.event_id WHERE a.crew_id=? AND r.created_at>=?').all(crewId,since) as (ChallengeEvent&{cheer:string;eventAt:string})[];
-  for(const r of reactions){events.push({...r,type:'cheer'});const signal=signals.find(s=>s.createdAt<=r.eventAt);if(/thank/i.test(r.cheer)&&signal)events.push({...r,type:'thank-you',signalId:signal.id});}
+  const recentSignals=[...signals].sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+  for(const r of reactions){events.push({...r,type:'cheer'});const signal=recentSignals.find(s=>s.createdAt<=r.eventAt);if(/thank/i.test(r.cheer)&&signal)events.push({...r,type:'thank-you',signalId:signal.id});}
   const members=(this.db.prepare('SELECT COUNT(*) n FROM memberships WHERE crew_id=?').get(crewId) as {n:number}).n;
   for(const challengeId of evaluateChallenges(events,members))this.db.prepare('INSERT OR IGNORE INTO challenge_progress VALUES(?,?,?,?)').run(crewId,challengeId,season,this.now());
  }
@@ -84,13 +85,43 @@ export class Game{
  join(guestId:string,token:string){return this.db.transaction(()=>{if(this.guest(guestId).demo)throw new AppError(400,'Start your own guest trail before joining.');const invite=this.lookupInvite(token),current=this.crew(guestId);if(current.id===invite.crew_id)return {alreadyJoined:true};if((this.db.prepare('SELECT COUNT(*) n FROM memberships WHERE crew_id=?').get(invite.crew_id) as {n:number}).n>=5)throw new AppError(409,'This crew is full (five friends).');this.leave(guestId,false);this.db.prepare('INSERT INTO memberships VALUES(?,?,?)').run(guestId,invite.crew_id,this.now());return {alreadyJoined:false};})();}
  leave(guestId:string,makeSolo=true){const crew=this.crew(guestId);this.db.prepare('DELETE FROM memberships WHERE guest_id=?').run(guestId);this.db.prepare("UPDATE workout_sessions SET status='discarded',segment_started_at=NULL WHERE guest_id=? AND status IN ('active','paused','ready')").run(guestId);const next=this.db.prepare('SELECT guest_id FROM memberships WHERE crew_id=? ORDER BY joined_at,guest_id LIMIT 1').get(crew.id) as {guest_id:string}|undefined;if(!next){this.db.prepare('UPDATE crews SET archived=1,owner_id=NULL WHERE id=?').run(crew.id);this.db.prepare('UPDATE invites SET revoked=1 WHERE crew_id=?').run(crew.id);}else if(crew.owner_id===guestId){this.db.prepare('UPDATE crews SET owner_id=? WHERE id=?').run(next.guest_id,crew.id);this.db.prepare('UPDATE invites SET revoked=1 WHERE crew_id=?').run(crew.id);}if(makeSolo)this.createCrew(guestId,'My trail',crew.timezone);}
  signal(guestId:string,branchId:string){const crew=this.crew(guestId),progress=this.progress(crew.id);if(progress.chapterLights!==2)throw new AppError(409,'Signals open at the second checkpoint.');if(!chapters[progress.chapterIndex].branches.some(b=>b.id===branchId))throw new AppError(400,'Unknown path.');this.db.prepare('INSERT INTO signals VALUES(?,?,?,?,?,?,?) ON CONFLICT(crew_id,guest_id,season,chapter_index) DO UPDATE SET branch_id=excluded.branch_id,created_at=excluded.created_at').run(id(),crew.id,guestId,progress.season,progress.chapterIndex,branchId,this.now());this.evaluateChallenges(crew.id,progress.season);}
+ notes(crewId:string,guestId:string){
+  return this.db.prepare('SELECT n.id,n.guest_id guestId,g.nickname,g.avatar,n.kind,n.body,n.remind_on remindOn,n.created_at createdAt,(SELECT COUNT(*) FROM crew_note_receipts r WHERE r.note_id=n.id) acks,EXISTS(SELECT 1 FROM crew_note_receipts r WHERE r.note_id=n.id AND r.guest_id=?) acknowledged FROM crew_notes n JOIN guests g ON g.id=n.guest_id WHERE n.crew_id=? ORDER BY n.created_at DESC,n.rowid DESC LIMIT 60').all(guestId,crewId);
+ }
+ postNote(guestId:string,input:CrewNoteInput){
+  const body=input.body.trim().replace(/\s+/g,' ');
+  if(body.length<1||body.length>160)throw new AppError(400,'Write a short note of up to 160 characters.');
+  const crew=this.crew(guestId);
+  let remindOn:string|null=null;
+  if(input.kind==='reminder'){
+   const today=dayKey(this.clock(),crew.timezone),day=input.remindOn??today;
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||Number.isNaN(Date.parse(day+'T12:00:00Z')))throw new AppError(400,'Choose a valid reminder day.');
+   const limit=new Date(today+'T12:00:00Z');limit.setUTCDate(limit.getUTCDate()+14);
+   if(day<today||day>limit.toISOString().slice(0,10))throw new AppError(400,'Reminders can be set for the next two weeks.');
+   remindOn=day;
+  }
+  this.db.prepare('INSERT INTO crew_notes VALUES(?,?,?,?,?,?,?)').run(id(),crew.id,guestId,input.kind,body,remindOn,this.now());
+  return this.notes(crew.id,guestId)[0];
+ }
+ deleteNote(guestId:string,noteId:string){
+  const crew=this.crew(guestId);
+  const note=this.db.prepare('SELECT guest_id FROM crew_notes WHERE id=? AND crew_id=?').get(noteId,crew.id) as {guest_id:string}|undefined;
+  if(!note)throw new AppError(404,'Note not found in your crew.');
+  if(note.guest_id!==guestId&&crew.owner_id!==guestId)throw new AppError(403,'Only the author or crew owner can remove a note.');
+  this.db.prepare('DELETE FROM crew_notes WHERE id=?').run(noteId);
+ }
+ ackNote(guestId:string,noteId:string){
+  const crew=this.crew(guestId);
+  if(!this.db.prepare('SELECT 1 FROM crew_notes WHERE id=? AND crew_id=?').get(noteId,crew.id))throw new AppError(404,'Note not found in your crew.');
+  this.db.prepare('INSERT OR IGNORE INTO crew_note_receipts VALUES(?,?,?)').run(noteId,guestId,this.now());
+ }
  state(guestId:string){
   const guest=this.guest(guestId),crew=this.crew(guestId),progress=this.progress(crew.id),history=this.db.prepare('SELECT c.id,c.guest_id guestId,g.nickname,g.avatar,c.kind,c.activity,c.seconds,c.credited,c.created_at createdAt,c.day_key dayKey,c.chapter_id chapterId,c.branch_id branchId,c.season FROM completions c JOIN guests g ON g.id=c.guest_id WHERE c.crew_id=? ORDER BY c.created_at DESC,c.rowid DESC LIMIT 100').all(crew.id) as {id:string;guestId:string;nickname:string;seconds:number;credited:number;dayKey:string}[];
   const members=this.db.prepare('SELECT g.id,g.nickname,g.avatar,(SELECT COUNT(*) FROM daily_credits d WHERE d.guest_id=g.id AND d.crew_id=m.crew_id) lights,(SELECT MAX(c.created_at) FROM completions c WHERE c.guest_id=g.id AND c.crew_id=m.crew_id) lastActive FROM memberships m JOIN guests g ON g.id=m.guest_id WHERE m.crew_id=? ORDER BY m.joined_at').all(crew.id);
   const allMine=this.db.prepare('SELECT seconds,day_key dayKey,credited,created_at createdAt FROM completions WHERE guest_id=? ORDER BY created_at DESC').all(guestId) as {seconds:number;dayKey:string;credited:number;createdAt:string}[];
   const today=dayKey(this.clock(),crew.timezone);const week=Array.from({length:7},(_,i)=>{const date=new Date(today+'T12:00:00Z');date.setUTCDate(date.getUTCDate()-(6-i));const day=date.toISOString().slice(0,10),events=allMine.filter(e=>e.dayKey===day);return {day,seconds:events.reduce((s,e)=>s+e.seconds,0),credited:events.some(e=>e.credited)};});
   const reactions=this.db.prepare('SELECT r.id,r.event_id eventId,r.guest_id guestId,g.nickname,r.cheer,r.created_at createdAt FROM reactions r JOIN guests g ON g.id=r.guest_id JOIN activity_events a ON a.id=r.event_id WHERE a.crew_id=? ORDER BY r.created_at DESC LIMIT 100').all(crew.id);
-  return {guest:{id:guest.id,nickname:guest.nickname,avatar:guest.avatar,demo:!!guest.demo,preferences:this.preferences(guestId)},crew:{id:crew.id,name:crew.name,timezone:crew.timezone,ownerId:crew.owner_id,totalLights:progress.total,resetAt:nextReset(this.clock(),crew.timezone)},members,progress,history,reactions,collectibles:this.db.prepare('SELECT id,season,chapter_id chapterId,title,created_at createdAt FROM collectibles WHERE crew_id=? ORDER BY created_at').all(crew.id),challenges:this.db.prepare('SELECT challenge_id challengeId,season,completed_at completedAt FROM challenge_progress WHERE crew_id=?').all(crew.id),workout:this.workout(guestId),stats:{minutes:Math.floor(allMine.reduce((s,e)=>s+e.seconds,0)/60),activeDays:new Set(allMine.filter(e=>e.seconds>0).map(e=>e.dayKey)).size,week,lastActive:allMine.find(e=>e.seconds>0)?.createdAt??null},mode:process.env.OPENAI_API_KEY?'Model-assisted selection with authored fallback':'Local authored content · no model key',serverTime:this.now()};
+  return {guest:{id:guest.id,nickname:guest.nickname,avatar:guest.avatar,demo:!!guest.demo,preferences:this.preferences(guestId)},crew:{id:crew.id,name:crew.name,timezone:crew.timezone,ownerId:crew.owner_id,totalLights:progress.total,resetAt:nextReset(this.clock(),crew.timezone)},members,progress,history,reactions,today,notes:this.notes(crew.id,guestId),collectibles:this.db.prepare('SELECT id,season,chapter_id chapterId,title,created_at createdAt FROM collectibles WHERE crew_id=? ORDER BY created_at').all(crew.id),challenges:this.db.prepare('SELECT challenge_id challengeId,season,completed_at completedAt FROM challenge_progress WHERE crew_id=?').all(crew.id),workout:this.workout(guestId),stats:{minutes:Math.floor(allMine.reduce((s,e)=>s+e.seconds,0)/60),activeDays:new Set(allMine.filter(e=>e.seconds>0).map(e=>e.dayKey)).size,week,lastActive:allMine.find(e=>e.seconds>0)?.createdAt??null},mode:process.env.OPENAI_API_KEY?'Model-assisted selection with authored fallback':'Local authored content · no model key',serverTime:this.now()};
  }
  demo(scenario='main'){
   const guestId=this.newGuest('You',true),crewId=this.createCrew(guestId,scenario==='solo'?'Quiet Wanderer':'Night Owls','UTC');
@@ -104,6 +135,11 @@ export class Game{
     this.complete(contributor,{eventId:id(),crewId,kind:'self-report',seconds:180,activity:'Sample movement',branchId:chapters[Math.floor(i/7)%6].branches[1].id});
    }
   }finally{this.clock=actualClock;}
+  if(friends.length){
+   const today=dayKey(actualClock(),'UTC');
+   this.db.prepare('INSERT INTO crew_notes VALUES(?,?,?,?,?,?,?)').run(id(),crewId,friends[0],'message','Leaving a small lamp by the trail. Three quiet minutes after dinner is plenty for me.',null,this.now());
+   this.db.prepare('INSERT INTO crew_notes VALUES(?,?,?,?,?,?,?)').run(id(),crewId,friends[1],'reminder','A gentle reminder: our three minutes count whenever you get to them today.',today,this.now());
+  }
   return guestId;
  }
 }
