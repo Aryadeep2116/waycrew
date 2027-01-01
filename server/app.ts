@@ -1,5 +1,6 @@
 import express,{type Request,type Response,type NextFunction} from 'express';
 import {randomBytes} from 'node:crypto';
+import {readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {existsSync} from 'node:fs';
 import {z} from 'zod';
@@ -32,7 +33,7 @@ export function createApp(dbPath=process.env.DATABASE_PATH??'data/waycrew.sqlite
  function current(req:Request,res:Response){const token=req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith('waycrew_session='))?.slice('waycrew_session='.length);if(token&&/^[A-Za-z0-9_-]{43}$/.test(token)){const row=db.prepare('SELECT guest_id FROM sessions WHERE token_hash=? AND expires_at>?').get(hash(token),game.now()) as {guest_id:string}|undefined;if(row)return row.guest_id;}
   const guestId=game.demo();setSession(res,guestId);return guestId;
  }
- function wrap(fn:(req:Request,res:Response,guestId:string)=>unknown){return (req:Request,res:Response,next:NextFunction)=>{try{Promise.resolve(fn(req,res,current(req,res))).catch(next);}catch(e){next(e);}};}
+ function wrap(fn:(req:Request,res:Response,guestId:string)=>unknown){return (req:Request,res:Response,next:NextFunction)=>{try{const originalJson=res.json.bind(res);res.json=(body:unknown)=>{if(body&&typeof body==='object'&&'serverTime' in (body as Record<string,unknown>)&&buildAsset)Object.assign(body as Record<string,unknown>,{build:buildAsset});return originalJson(body);};Promise.resolve(fn(req,res,current(req,res))).catch(next);}catch(e){next(e);}};}
  app.get('/api/health',(_req,res)=>res.json({ok:true,version:'1.0.0'}));
  app.get('/api/ai/status',(_req,res)=>res.json({configured:!!process.env.OPENAI_API_KEY,mode:process.env.OPENAI_API_KEY?'Validated model with authored fallback':'Authored local selector'}));
  app.get('/api/state',wrap((req,res,g)=>{if(req.query.crewId&&req.query.crewId!==game.crew(g).id)throw new AppError(403,'You are not a member of this crew.');res.json(game.state(g));}));
@@ -59,7 +60,13 @@ export function createApp(dbPath=process.env.DATABASE_PATH??'data/waycrew.sqlite
  app.get('/api/mission',wrap((req,res,g)=>{const overrides={...req.query};if(overrides.minutes)overrides.minutes=Number(overrides.minutes) as never;if(overrides.outdoor)overrides.outdoor=(overrides.outdoor==='true') as never;const swap=Number(overrides.swap??0);delete overrides.swap;const result=selectLocalPlan(context(g,overrides),Number.isFinite(swap)?swap:0);res.json({planId:result.plan.id,reason:result.reason,mode:result.mode});}));
  app.post('/api/mission',wrap(async(req,res,g)=>{const input=preferenceSchema.parse(req.body);const result=await chooseMission(context(g,input as Partial<Preferences>));res.json({planId:result.plan.id,reason:result.reason,mode:result.mode});}));
  app.use('/api',(_req,_res,next)=>next(new AppError(404,'Endpoint not found.')));
- const dist=projectPath('dist');if(existsSync(dist)){app.use(express.static(dist));app.get('/{*path}',(_req,res)=>res.sendFile(resolve(dist,'index.html')));}
+ const dist=projectPath('dist');
+ let buildAsset='';
+ if(existsSync(dist)){
+  try{const assetsDir=resolve(dist,'assets');const built=readdirSync(assetsDir).find(f=>/^index-.*\.js$/.test(f));if(built)buildAsset='assets/'+built;}catch{/* ignore */}
+  app.use(express.static(dist));
+  app.get('/{*path}',(_req,res)=>res.sendFile(resolve(dist,'index.html')));
+ }
  app.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>{if(err instanceof z.ZodError)return res.status(400).json({error:err.issues[0]?.message??'Invalid request.'});if(err instanceof AppError)return res.status(err.status).json({error:err.message});if(err instanceof SyntaxError)return res.status(400).json({error:'Invalid JSON body.'});console.error('Request failed:',err instanceof Error?err.name:'Unknown error');return res.status(500).json({error:'Could not save right now. Your progress is safe; please retry.'});});
  return {app,db,game};
 }
